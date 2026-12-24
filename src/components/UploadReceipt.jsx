@@ -2,71 +2,165 @@
 import { useState } from "react";
 import { supabase } from "../services/supabase";
 
+// ==========================================
+// FORMAT TANGGAL INDONESIA
+// ==========================================
+
+// Database: YYYY-MM-DD
+// Tampilan: DD/MM/YYYY
+
+function toIndonesianDate(date) {
+  if (!date) return "";
+
+  const parts = date.split("-");
+
+  if (parts.length !== 3) return "";
+
+  const [year, month, day] = parts;
+
+  return `${day}/${month}/${year}`;
+}
+
+function toDatabaseDate(date) {
+  if (!date) return "";
+
+  const parts = date.split("/");
+
+  if (parts.length !== 3) return "";
+
+  const [day, month, year] = parts;
+
+  if (
+    !/^\d{2}$/.test(day) ||
+    !/^\d{2}$/.test(month) ||
+    !/^\d{4}$/.test(year)
+  ) {
+    return "";
+  }
+
+  const d = new Date(
+    Number(year),
+    Number(month) - 1,
+    Number(day)
+  );
+
+  if (
+    d.getFullYear() !== Number(year) ||
+    d.getMonth() !== Number(month) - 1 ||
+    d.getDate() !== Number(day)
+  ) {
+    return "";
+  }
+
+  return `${year}-${month}-${day}`;
+}
+
+function createReceipt(file = null) {
+  return {
+    id: crypto.randomUUID(),
+    file,
+    preview: file ? URL.createObjectURL(file) : "",
+    prefix: "",
+    number: "",
+    date: "",
+    paymentCode: "",
+    paymentMethod: "unknown",
+    description: "",
+    isCancelled: false,
+    needsReview: false,
+    reviewReason: "",
+    status: file ? "waiting" : "manual",
+    error: ""
+  };
+}
+
 export default function UploadReceipt() {
-  const [file, setFile] = useState(null);
-  const [preview, setPreview] = useState("");
-
-  const [prefix, setPrefix] = useState("");
-  const [number, setNumber] = useState("");
-  const [date, setDate] = useState("");
-  const [paymentCode, setPaymentCode] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState("unknown");
-  const [description, setDescription] = useState("");
-  const [isCancelled, setIsCancelled] = useState(false);
-
+  const [receipts, setReceipts] = useState([]);
   const [loadingOCR, setLoadingOCR] = useState(false);
-  const [loading, setLoading] = useState(false);
-
-  const [needsReview, setNeedsReview] = useState(false);
-  const [reviewReason, setReviewReason] = useState("");
-
+  const [loadingSave, setLoadingSave] = useState(false);
+  const [progress, setProgress] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
 
-  function handleFileChange(e) {
-    const selectedFile = e.target.files?.[0];
+  function updateReceipt(id, changes) {
+    setReceipts(current =>
+      current.map(item =>
+        item.id === id ? { ...item, ...changes } : item
+      )
+    );
+  }
 
+  // ==========================================
+  // TAMBAH BANYAK FOTO
+  // ==========================================
+
+  function handleFileChange(e) {
     setError("");
     setMessage("");
 
-    if (!selectedFile) return;
-
+    const files = Array.from(e.target.files || []);
     const allowedTypes = [
       "image/jpeg",
       "image/png",
       "image/webp"
     ];
 
-    if (!allowedTypes.includes(selectedFile.type)) {
-      setError("Format foto harus JPG, PNG, atau WEBP.");
-      return;
-    }
+    const newItems = [];
 
-    if (selectedFile.size > 5 * 1024 * 1024) {
-      setError("Ukuran foto maksimal 5 MB.");
-      return;
-    }
+    files.forEach(file => {
+      if (!allowedTypes.includes(file.type)) {
+        setError(`${file.name}: format harus JPG, PNG, atau WEBP.`);
+        return;
+      }
 
-    if (preview) URL.revokeObjectURL(preview);
+      if (file.size > 5 * 1024 * 1024) {
+        setError(`${file.name}: ukuran maksimal 5 MB.`);
+        return;
+      }
 
-    setFile(selectedFile);
-    setPreview(URL.createObjectURL(selectedFile));
+      newItems.push(createReceipt(file));
+    });
 
-    // Reset hasil OCR sebelumnya
-    setPrefix("");
-    setNumber("");
-    setDate("");
-    setPaymentCode("");
-    setPaymentMethod("unknown");
-    setDescription("");
-    setIsCancelled(false);
-    setNeedsReview(false);
-    setReviewReason("");
+    setReceipts(current => [...current, ...newItems]);
+    e.target.value = "";
   }
 
-  // Mengubah foto menjadi Base64
-  async function compressImage(selectedFile) {
-    const imageUrl = URL.createObjectURL(selectedFile);
+  // ==========================================
+  // TAMBAH NOTA MANUAL
+  // ==========================================
+
+  function addManualReceipt() {
+    setReceipts(current => [
+      ...current,
+      createReceipt()
+    ]);
+
+    setError("");
+    setMessage("");
+  }
+
+  // ==========================================
+  // HAPUS NOTA
+  // ==========================================
+
+  function removeReceipt(id) {
+    setReceipts(current => {
+      const target = current.find(item => item.id === id);
+
+      if (target?.preview) {
+        URL.revokeObjectURL(target.preview);
+      }
+
+      return current.filter(item => item.id !== id);
+    });
+  }
+
+  // ==========================================
+  // KOMPRES FOTO
+  // ==========================================
+
+  async function compressImage(file) {
+    const url = URL.createObjectURL(file);
 
     try {
       const image = new Image();
@@ -74,7 +168,7 @@ export default function UploadReceipt() {
       await new Promise((resolve, reject) => {
         image.onload = resolve;
         image.onerror = reject;
-        image.src = imageUrl;
+        image.src = url;
       });
 
       const maxWidth = 1800;
@@ -86,21 +180,35 @@ export default function UploadReceipt() {
       canvas.height = Math.round(image.height * scale);
 
       const context = canvas.getContext("2d");
-      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+
+      context.drawImage(
+        image,
+        0,
+        0,
+        canvas.width,
+        canvas.height
+      );
 
       const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
 
       return dataUrl.split(",")[1];
-
     } finally {
-      URL.revokeObjectURL(imageUrl);
+      URL.revokeObjectURL(url);
     }
   }
 
-  // MEMBACA NOTA DENGAN GEMINI AI
+  // ==========================================
+  // OCR BANYAK NOTA
+  // ==========================================
+
   async function handleOCR() {
-    if (!file) {
-      setError("Pilih foto nota terlebih dahulu.");
+    const pending = receipts.filter(item =>
+      item.file &&
+      ["waiting", "error"].includes(item.status)
+    );
+
+    if (!pending.length) {
+      setError("Tidak ada foto yang perlu dibaca AI.");
       return;
     }
 
@@ -108,100 +216,147 @@ export default function UploadReceipt() {
     setMessage("");
     setLoadingOCR(true);
 
-    try {
-      const imageBase64 = await compressImage(file);
+    let success = 0;
 
-      const { data, error: functionError } =
-        await supabase.functions.invoke("process-receipt", {
-          body: {
-            imageBase64,
-            mimeType: "image/jpeg"
-          }
+    try {
+      for (let i = 0; i < pending.length; i++) {
+        const item = pending[i];
+
+        setProgress(
+          `AI membaca foto ${i + 1} dari ${pending.length}: ${item.file.name}`
+        );
+
+        updateReceipt(item.id, {
+          status: "processing",
+          error: ""
         });
 
-      if (functionError) {
-        throw new Error(
-          functionError.message || "Gagal menghubungi AI."
-        );
+        try {
+          const imageBase64 = await compressImage(item.file);
+
+          const { data, error: functionError } =
+            await supabase.functions.invoke("process-receipt", {
+              body: {
+                imageBase64,
+                mimeType: "image/jpeg"
+              }
+            });
+
+          if (functionError) {
+            throw new Error(
+              functionError.message || "Gagal menghubungi AI."
+            );
+          }
+
+          if (!data?.success || !data?.data) {
+            throw new Error(
+              data?.error || "AI gagal membaca nota."
+            );
+          }
+
+          const result = data.data;
+          const code = (result.payment_code || "").toUpperCase();
+
+          let method = result.payment_method || "unknown";
+
+          if (code === "CASH") {
+            method = "cash";
+          } else if (code) {
+            method = "transfer";
+          }
+
+          updateReceipt(item.id, {
+            prefix: result.receipt_prefix || "",
+
+            number:
+              result.receipt_number != null
+                ? String(result.receipt_number)
+                : "",
+
+            // Ubah tanggal OCR menjadi DD/MM/YYYY
+            date: toIndonesianDate(result.receipt_date || ""),
+
+            paymentCode: code,
+            paymentMethod: method,
+
+            description:
+              result.description ||
+              (result.is_cancelled ? "Nota cancel" : ""),
+
+            isCancelled: Boolean(result.is_cancelled),
+            needsReview: Boolean(result.needs_review),
+            reviewReason: result.review_reason || "",
+
+            status: "ready",
+            error: ""
+          });
+
+          success++;
+        } catch (err) {
+          updateReceipt(item.id, {
+            status: "error",
+            error: err.message || "Gagal membaca nota."
+          });
+        }
       }
-
-      if (!data?.success || !data?.data) {
-        throw new Error(data?.error || "AI gagal membaca nota.");
-      }
-
-      const result = data.data;
-
-      setPrefix(result.receipt_prefix || "");
-      setNumber(
-        result.receipt_number != null
-          ? String(result.receipt_number)
-          : ""
-      );
-
-      setDate(result.receipt_date || "");
-
-      const code = (result.payment_code || "").toUpperCase();
-
-      setPaymentCode(code);
-
-      let method = result.payment_method || "unknown";
-
-      if (code === "CASH") {
-        method = "cash";
-      } else if (code && code !== "CASH") {
-        method = "transfer";
-      }
-
-      setPaymentMethod(method);
-
-      setIsCancelled(Boolean(result.is_cancelled));
-
-      setDescription(
-        result.description ||
-        (result.is_cancelled ? "Nota cancel" : "")
-      );
-
-      setNeedsReview(Boolean(result.needs_review));
-
-      setReviewReason(result.review_reason || "");
 
       setMessage(
-        "AI berhasil membaca nota! Silakan periksa hasilnya."
+        `${success} dari ${pending.length} foto berhasil dibaca. Periksa hasilnya sebelum Submit.`
       );
-
-    } catch (err) {
-      console.error("OCR ERROR:", err);
-      setError(err.message || "Gagal membaca nota.");
     } finally {
       setLoadingOCR(false);
+      setProgress("");
     }
   }
 
-  // MENYIMPAN NOTA
-  async function handleSubmit(e) {
-    e.preventDefault();
+  // ==========================================
+  // SIMPAN SEMUA NOTA
+  // ==========================================
+
+  async function handleSubmit() {
+    if (!receipts.length) {
+      setError("Tambahkan foto atau nota manual terlebih dahulu.");
+      return;
+    }
+
+    if (loadingOCR || loadingSave) return;
+
+    for (let i = 0; i < receipts.length; i++) {
+      const item = receipts[i];
+
+      if (!item.prefix.trim() || !item.number.trim()) {
+        setError(
+          `Prefix dan nomor nota wajib diisi. Periksa Nota ${i + 1}.`
+        );
+        return;
+      }
+
+      if (!/^\d+$/.test(item.number.trim())) {
+        setError(
+          `Nomor nota harus berupa angka. Periksa Nota ${i + 1}.`
+        );
+        return;
+      }
+
+      if (item.date && !toDatabaseDate(item.date)) {
+        setError(
+          `Format tanggal Nota ${i + 1} tidak valid. Gunakan DD/MM/YYYY, contoh 24/12/2026.`
+        );
+        return;
+      }
+
+      if (["processing", "saving"].includes(item.status)) {
+        setError("Tunggu sampai semua proses selesai.");
+        return;
+      }
+    }
 
     setError("");
     setMessage("");
+    setLoadingSave(true);
 
-    if (!file) {
-      setError("Pilih foto nota terlebih dahulu.");
-      return;
-    }
-
-    if (!prefix.trim() || !number.trim()) {
-      setError("Prefix dan nomor nota wajib diisi.");
-      return;
-    }
-
-    if (!/^\d+$/.test(number.trim())) {
-      setError("Nomor nota harus berupa angka.");
-      return;
-    }
-
-    setLoading(true);
-
-    let uploadedPath = null;
+    let savedCount = 0;
+    const failed = [];
 
     try {
       const {
@@ -213,238 +368,496 @@ export default function UploadReceipt() {
         throw new Error("Silakan login ulang.");
       }
 
-      const extension = file.name.split(".").pop().toLowerCase();
+      const itemsToSave = [...receipts];
 
-      const fileName = `${crypto.randomUUID()}.${extension}`;
-      const filePath = `${user.id}/${fileName}`;
+      for (let i = 0; i < itemsToSave.length; i++) {
+        const item = itemsToSave[i];
 
-      const { error: uploadError } = await supabase.storage
-        .from("receipt-images")
-        .upload(filePath, file, {
-          contentType: file.type,
-          upsert: false
+        setProgress(
+          `Menyimpan nota ${i + 1} dari ${itemsToSave.length}`
+        );
+
+        updateReceipt(item.id, {
+          status: "saving",
+          error: ""
         });
 
-      if (uploadError) throw uploadError;
+        let uploadedPath = null;
 
-      uploadedPath = filePath;
+        try {
+          if (item.file) {
+            const extension = item.file.name
+              .split(".")
+              .pop()
+              .toLowerCase();
 
-      const finalDescription = [
-        description.trim(),
-        needsReview && reviewReason
-          ? `Perlu diperiksa: ${reviewReason}`
-          : ""
-      ].filter(Boolean).join(" | ");
+            const fileName = `${crypto.randomUUID()}.${extension}`;
+            const filePath = `${user.id}/${fileName}`;
 
-      const { error: insertError } = await supabase
-        .from("receipts")
-        .insert({
-          created_by: user.id,
-          receipt_prefix: prefix.trim().toUpperCase(),
-          receipt_number: Number(number),
-          receipt_date: date || null,
-          payment_code: paymentCode.trim().toUpperCase() || null,
-          payment_method: paymentMethod,
-          description: finalDescription || null,
-          image_path: filePath,
-          review_status: "pending",
-          is_cancelled: isCancelled
-        });
+            const { error: uploadError } = await supabase.storage
+              .from("receipt-images")
+              .upload(filePath, item.file, {
+                contentType: item.file.type,
+                upsert: false
+              });
 
-      if (insertError) throw insertError;
+            if (uploadError) throw uploadError;
 
-      setMessage("Nota berhasil disimpan!");
+            uploadedPath = filePath;
+          }
 
-      setFile(null);
-      if (preview) URL.revokeObjectURL(preview);
-      setPreview("");
+          const finalDescription = [
+            item.description.trim(),
 
-      setPrefix("");
-      setNumber("");
-      setDate("");
-      setPaymentCode("");
-      setPaymentMethod("unknown");
-      setDescription("");
-      setIsCancelled(false);
-      setNeedsReview(false);
-      setReviewReason("");
+            item.needsReview && item.reviewReason
+              ? `Perlu diperiksa: ${item.reviewReason}`
+              : ""
+          ]
+            .filter(Boolean)
+            .join(" | ");
 
-      e.target.reset();
+          const { error: insertError } = await supabase
+            .from("receipts")
+            .insert({
+              created_by: user.id,
 
+              receipt_prefix: item.prefix.trim().toUpperCase(),
+              receipt_number: Number(item.number),
+
+              // Simpan ke database sebagai YYYY-MM-DD
+              receipt_date: toDatabaseDate(item.date) || null,
+
+              payment_code:
+                item.paymentCode.trim().toUpperCase() || null,
+
+              payment_method: item.paymentMethod,
+              description: finalDescription || null,
+              image_path: uploadedPath,
+              review_status: "pending",
+              is_cancelled: item.isCancelled
+            });
+
+          if (insertError) throw insertError;
+
+          savedCount++;
+
+          updateReceipt(item.id, {
+            status: "saved",
+            error: ""
+          });
+        } catch (err) {
+          console.error("SAVE RECEIPT ERROR:", err);
+
+          const errorMessage = uploadedPath
+            ? `Foto terunggah tetapi data gagal disimpan: ${err.message}`
+            : err.message;
+
+          failed.push(
+            `Nota ${i + 1}: ${errorMessage}`
+          );
+
+          updateReceipt(item.id, {
+            status: "error",
+            error: errorMessage
+          });
+        }
+      }
+
+      if (savedCount > 0) {
+        setMessage(
+          `${savedCount} nota berhasil disimpan ke database!`
+        );
+      }
+
+      if (failed.length > 0) {
+        setError(failed.join("\n"));
+      }
+
+      setReceipts(current => {
+        current
+          .filter(item => item.status === "saved")
+          .forEach(item => {
+            if (item.preview) {
+              URL.revokeObjectURL(item.preview);
+            }
+          });
+
+        return current.filter(
+          item => item.status !== "saved"
+        );
+      });
     } catch (err) {
-      console.error("SAVE RECEIPT ERROR:", err);
-
-      setError(
-        uploadedPath
-          ? "Foto sudah terunggah, tetapi data gagal disimpan: " + err.message
-          : err.message
-      );
-
+      setError(err.message || "Gagal menyimpan nota.");
     } finally {
-      setLoading(false);
+      setLoadingSave(false);
+      setProgress("");
     }
   }
+
+  const waitingCount = receipts.filter(item =>
+    item.file &&
+    ["waiting", "error"].includes(item.status)
+  ).length;
 
   return (
     <section className="upload-section">
 
       <div className="upload-heading">
         <div>
-          <h2>Upload Foto Nota</h2>
-          <p>Unggah foto dan biarkan AI membaca informasinya.</p>
+          <h2>Upload dan Input Nota</h2>
+          <p>
+            Gunakan AI untuk membaca nota atau masukkan data secara manual.
+            Periksa semuanya sebelum menyimpan.
+          </p>
         </div>
         <span>📷</span>
       </div>
 
-      <form className="upload-form" onSubmit={handleSubmit}>
+      <div className="upload-form">
 
         <label className="upload-file-label">
-          Pilih Foto Nota
+          📷 Pilih Banyak Foto Nota
 
           <input
             type="file"
             accept="image/jpeg,image/png,image/webp"
+            multiple
             onChange={handleFileChange}
+            disabled={loadingOCR || loadingSave}
           />
         </label>
 
-        {preview && (
-          <div className="receipt-preview">
-            <img src={preview} alt="Pratinjau nota" />
-
-            <button
-              type="button"
-              className="remove-photo-button"
-              onClick={() => {
-                URL.revokeObjectURL(preview);
-                setFile(null);
-                setPreview("");
-              }}
-            >
-              Hapus foto
-            </button>
-          </div>
-        )}
+        <p className="ocr-info">
+          Kamu bisa memilih beberapa foto sekaligus.
+          Setiap foto akan menjadi satu nota.
+        </p>
 
         <button
           type="button"
           className="ocr-button"
-          onClick={handleOCR}
-          disabled={!file || loadingOCR || loading}
+          onClick={addManualReceipt}
+          disabled={loadingOCR || loadingSave}
         >
-          {loadingOCR
-            ? "AI sedang membaca nota..."
-            : "✨ Baca Nota dengan AI"}
+          + Tambah Nota Manual
         </button>
 
-        {loadingOCR && (
-          <p className="ocr-info">
-            Gemini sedang menganalisis nomor nota,
-            tanggal, dan pembayaran.
-          </p>
-        )}
+        {receipts.length > 0 && (
+          <>
+            <div className="upload-heading">
+              <div>
+                <h3>Daftar Nota ({receipts.length})</h3>
+                <p>
+                  Periksa dan lengkapi setiap nota sebelum Submit.
+                </p>
+              </div>
+            </div>
 
-        <div className="upload-fields">
+            {receipts.map((item, index) => (
+              <div
+                key={item.id}
+                className="receipt-preview"
+                style={{
+                  display: "block",
+                  padding: "15px",
+                  marginBottom: "20px",
+                  border: "1px solid #ddd",
+                  borderRadius: "12px"
+                }}
+              >
 
-          <div>
-            <label>Prefix Nota</label>
-            <input
-              value={prefix}
-              onChange={e => setPrefix(e.target.value)}
-              placeholder="Contoh: AJ"
-              required
-            />
-          </div>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: "10px"
+                  }}
+                >
+                  <strong>Nota {index + 1}</strong>
 
-          <div>
-            <label>Nomor Nota</label>
-            <input
-              value={number}
-              onChange={e => setNumber(e.target.value)}
-              placeholder="Contoh: 00357"
-              inputMode="numeric"
-              required
-            />
-          </div>
+                  <span>
+                    {item.status === "waiting" && "⏳ Menunggu AI"}
+                    {item.status === "processing" && "🔄 AI membaca"}
+                    {item.status === "ready" && "✅ AI selesai"}
+                    {item.status === "manual" && "✍️ Input manual"}
+                    {item.status === "saving" && "💾 Menyimpan"}
+                    {item.status === "saved" && "✅ Tersimpan"}
+                    {item.status === "error" && "⚠️ Perlu diperiksa"}
+                  </span>
+                </div>
 
-          <div>
-            <label>Tanggal Nota</label>
-            <input
-              type="date"
-              value={date}
-              onChange={e => setDate(e.target.value)}
-            />
-          </div>
+                {item.preview && (
+                  <div style={{ marginTop: "12px" }}>
+                    <img
+                      src={item.preview}
+                      alt={`Nota ${index + 1}`}
+                      style={{
+                        width: "100%",
+                        maxWidth: "350px",
+                        maxHeight: "300px",
+                        objectFit: "contain",
+                        borderRadius: "8px"
+                      }}
+                    />
+                    <p>{item.file?.name}</p>
+                  </div>
+                )}
 
-          <div>
-            <label>Kode Pembayaran Asli</label>
-            <input
-              value={paymentCode}
-              onChange={e => setPaymentCode(e.target.value)}
-              placeholder="Contoh: AS, VE, CASH"
-            />
-          </div>
+                {!item.file && (
+                  <p className="ocr-info">
+                    Nota manual tanpa foto.
+                  </p>
+                )}
 
-          <div>
-            <label>Metode Pembayaran</label>
-            <select
-              value={paymentMethod}
-              onChange={e => setPaymentMethod(e.target.value)}
+                <div
+                  style={{
+                    padding: "12px",
+                    marginTop: "12px",
+                    marginBottom: "12px",
+                    background: "rgba(59,130,246,0.08)",
+                    borderRadius: "8px"
+                  }}
+                >
+                  <strong>Periksa Data Nota</strong>
+                  <p>
+                    {item.status === "ready"
+                      ? "Data telah diisi AI. Periksa dan edit jika ada kesalahan."
+                      : "Isi data secara manual atau gunakan AI jika tersedia foto."}
+                  </p>
+                </div>
+
+                <div className="upload-fields">
+
+                  <div>
+                    <label>Prefix Nota</label>
+                    <input
+                      value={item.prefix}
+                      onChange={e =>
+                        updateReceipt(item.id, {
+                          prefix: e.target.value
+                        })
+                      }
+                      placeholder="Contoh: AJ"
+                      disabled={item.status === "saving"}
+                    />
+                  </div>
+
+                  <div>
+                    <label>Nomor Nota</label>
+                    <input
+                      value={item.number}
+                      onChange={e =>
+                        updateReceipt(item.id, {
+                          number: e.target.value
+                        })
+                      }
+                      placeholder="Contoh: 00357"
+                      inputMode="numeric"
+                      disabled={item.status === "saving"}
+                    />
+                  </div>
+
+                  {/* TANGGAL INDONESIA */}
+
+                  <div>
+                    <label>Tanggal Nota (DD/MM/YYYY)</label>
+
+                    <input
+                      type="text"
+                      value={item.date}
+                      onChange={e => {
+                        let value = e.target.value.replace(/\D/g, "");
+
+                        if (value.length > 8) {
+                          value = value.slice(0, 8);
+                        }
+
+                        if (value.length > 4) {
+                          value =
+                            value.slice(0, 2) +
+                            "/" +
+                            value.slice(2, 4) +
+                            "/" +
+                            value.slice(4);
+                        } else if (value.length > 2) {
+                          value =
+                            value.slice(0, 2) +
+                            "/" +
+                            value.slice(2);
+                        }
+
+                        updateReceipt(item.id, {
+                          date: value
+                        });
+                      }}
+                      placeholder="24/12/2026"
+                      inputMode="numeric"
+                      maxLength={10}
+                      disabled={item.status === "saving"}
+                    />
+
+                    <small style={{ color: "#777" }}>
+                      Contoh: 24/12/2026
+                    </small>
+                  </div>
+
+                  <div>
+                    <label>Kode Pembayaran Asli</label>
+                    <input
+                      value={item.paymentCode}
+                      onChange={e =>
+                        updateReceipt(item.id, {
+                          paymentCode: e.target.value
+                        })
+                      }
+                      placeholder="Contoh: AS, PL, CASH"
+                      disabled={item.status === "saving"}
+                    />
+                  </div>
+
+                  <div>
+                    <label>Metode Pembayaran</label>
+                    <select
+                      value={item.paymentMethod}
+                      onChange={e =>
+                        updateReceipt(item.id, {
+                          paymentMethod: e.target.value
+                        })
+                      }
+                      disabled={item.status === "saving"}
+                    >
+                      <option value="unknown">Belum diketahui</option>
+                      <option value="cash">Cash</option>
+                      <option value="transfer">Transfer</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label>Status Nota</label>
+                    <select
+                      value={item.isCancelled ? "cancel" : "normal"}
+                      onChange={e =>
+                        updateReceipt(item.id, {
+                          isCancelled: e.target.value === "cancel"
+                        })
+                      }
+                      disabled={item.status === "saving"}
+                    >
+                      <option value="normal">Normal</option>
+                      <option value="cancel">Nota Cancel / Dicoret</option>
+                    </select>
+                  </div>
+
+                  <div className="full-width">
+                    <label>Keterangan</label>
+                    <textarea
+                      value={item.description}
+                      onChange={e =>
+                        updateReceipt(item.id, {
+                          description: e.target.value
+                        })
+                      }
+                      placeholder="Keterangan nota..."
+                      rows="3"
+                      disabled={item.status === "saving"}
+                    />
+                  </div>
+
+                </div>
+
+                {item.needsReview && (
+                  <div className="error-message">
+                    <strong>Perlu pemeriksaan manual</strong>
+                    <p>
+                      {item.reviewReason ||
+                        "Ada informasi yang belum meyakinkan."}
+                    </p>
+                  </div>
+                )}
+
+                {item.error && (
+                  <div className="error-message">
+                    {item.error}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  className="remove-photo-button"
+                  onClick={() => removeReceipt(item.id)}
+                  disabled={loadingOCR || loadingSave}
+                >
+                  Hapus Nota
+                </button>
+
+              </div>
+            ))}
+
+            <button
+              type="button"
+              className="ocr-button"
+              onClick={handleOCR}
+              disabled={
+                loadingOCR ||
+                loadingSave ||
+                waitingCount === 0
+              }
             >
-              <option value="unknown">Belum diketahui</option>
-              <option value="cash">Cash</option>
-              <option value="transfer">Transfer</option>
-            </select>
-          </div>
+              {loadingOCR
+                ? "AI sedang membaca..."
+                : `✨ Baca ${waitingCount} Foto dengan AI`}
+            </button>
 
-          <div>
-            <label>Status Nota</label>
-            <select
-              value={isCancelled ? "cancel" : "normal"}
-              onChange={e => setIsCancelled(e.target.value === "cancel")}
+            {progress && (
+              <p className="ocr-info">{progress}</p>
+            )}
+
+            <div
+              style={{
+                marginTop: "18px",
+                padding: "15px",
+                borderRadius: "10px",
+                background: "rgba(34,197,94,0.10)"
+              }}
             >
-              <option value="normal">Normal</option>
-              <option value="cancel">Nota Cancel / Dicoret</option>
-            </select>
-          </div>
+              <strong>Periksa Sebelum Submit</strong>
+              <p>
+                Pastikan semua prefix, nomor nota, tanggal,
+                dan pembayaran sudah benar.
+                Data baru akan disimpan setelah tombol Submit ditekan.
+              </p>
+            </div>
 
-          <div className="full-width">
-            <label>Keterangan</label>
-            <textarea
-              value={description}
-              onChange={e => setDescription(e.target.value)}
-              placeholder="Keterangan nota..."
-              rows="3"
-            />
-          </div>
-
-        </div>
-
-        {needsReview && (
-          <div className="error-message">
-            <strong>Perlu pemeriksaan manual</strong>
-            <p>{reviewReason || "Ada informasi yang belum meyakinkan."}</p>
-            <p>Periksa kembali hasil AI sebelum menyimpan.</p>
-          </div>
+            <button
+              type="button"
+              className="upload-submit-button"
+              onClick={handleSubmit}
+              disabled={loadingOCR || loadingSave}
+            >
+              {loadingSave
+                ? "Menyimpan..."
+                : `✓ Submit dan Simpan ${receipts.length} Nota`}
+            </button>
+          </>
         )}
 
         {error && (
-          <div className="error-message">{error}</div>
+          <div
+            className="error-message"
+            style={{ whiteSpace: "pre-line" }}
+          >
+            {error}
+          </div>
         )}
 
         {message && (
-          <div className="success-message">{message}</div>
+          <div className="success-message">
+            {message}
+          </div>
         )}
 
-        <button
-          className="upload-submit-button"
-          type="submit"
-          disabled={loading || loadingOCR}
-        >
-          {loading ? "Menyimpan..." : "Upload dan Simpan Nota"}
-        </button>
-
-      </form>
+      </div>
     </section>
   );
 }
