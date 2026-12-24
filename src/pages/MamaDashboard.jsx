@@ -36,6 +36,66 @@ function formatDate(date) {
   });
 }
 
+// Format tanggal nota menjadi DD/MM/YYYY
+function formatReceiptDate(dateString) {
+  if (!dateString) return "-";
+
+  const datePart = String(dateString).split("T")[0];
+
+  // Jika sudah dalam format DD/MM/YYYY
+  if (/^\d{2}\/\d{2}\/\d{4}$/.test(datePart)) {
+    return datePart;
+  }
+
+  const [year, month, day] = datePart.split("-");
+
+  if (!year || !month || !day) return dateString;
+
+  return `${day}/${month}/${year}`;
+}
+
+// Konversi DD/MM/YYYY menjadi YYYY-MM-DD
+function toDatabaseDate(value) {
+  const input = String(value || "").trim();
+
+  if (!input) {
+    return { valid: true, value: null };
+  }
+
+  const match = input.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+
+  if (!match) {
+    return {
+      valid: false,
+      message: "Format tanggal harus DD/MM/YYYY. Contoh: 24/12/2026.",
+    };
+  }
+
+  const [, day, month, year] = match;
+
+  const date = new Date(
+    Number(year),
+    Number(month) - 1,
+    Number(day)
+  );
+
+  if (
+    date.getFullYear() !== Number(year) ||
+    date.getMonth() !== Number(month) - 1 ||
+    date.getDate() !== Number(day)
+  ) {
+    return {
+      valid: false,
+      message: "Tanggal tidak valid. Silakan periksa kembali.",
+    };
+  }
+
+  return {
+    valid: true,
+    value: `${year}-${month}-${day}`,
+  };
+}
+
 function formatUploadDate(date) {
   if (!date) return "-";
 
@@ -235,7 +295,6 @@ export default function MamaDashboard({ profile }) {
 
   // =================================
   // DETEKSI NOMOR NOTA HILANG
-  // MENGGUNAKAN SEMUA DATA
   // =================================
 
   const missingNumbers = useMemo(() => {
@@ -306,7 +365,9 @@ export default function MamaDashboard({ profile }) {
     setForm({
       receipt_prefix: receipt.receipt_prefix || "",
       receipt_number: receipt.receipt_number ?? "",
-      receipt_date: receipt.receipt_date || "",
+      receipt_date: formatReceiptDate(receipt.receipt_date) === "-"
+        ? ""
+        : formatReceiptDate(receipt.receipt_date),
       payment_code: receipt.payment_code || "",
       payment_method: receipt.payment_method || "unknown",
       description: receipt.description || "",
@@ -397,13 +458,21 @@ export default function MamaDashboard({ profile }) {
       return;
     }
 
+    // Validasi tanggal nota
+    const parsedDate = toDatabaseDate(form.receipt_date);
+
+    if (!parsedDate.valid) {
+      setEditError(parsedDate.message);
+      return;
+    }
+
     setSaving(true);
     setEditError("");
 
     const updatedData = {
       receipt_prefix: form.receipt_prefix.trim().toUpperCase(),
       receipt_number: receiptNumber,
-      receipt_date: form.receipt_date || null,
+      receipt_date: parsedDate.value,
       payment_code: form.payment_code.trim().toUpperCase() || null,
       payment_method: form.payment_method,
       description: form.description.trim() || null,
@@ -468,7 +537,7 @@ export default function MamaDashboard({ profile }) {
                   {String(receipt.receipt_number ?? "-").padStart(5, "0")}
                 </td>
 
-                <td>{receipt.receipt_date || "-"}</td>
+                <td>{formatReceiptDate(receipt.receipt_date)}</td>
 
                 <td>{receipt.payment_code || "-"}</td>
 
@@ -867,7 +936,7 @@ export default function MamaDashboard({ profile }) {
                           {String(receipt.receipt_number ?? "-").padStart(5, "0")}
                         </td>
 
-                        <td>{receipt.receipt_date || "-"}</td>
+                        <td>{formatReceiptDate(receipt.receipt_date)}</td>
                         <td>{receipt.payment_code || "-"}</td>
                         <td>{receipt.payment_method || "-"}</td>
                         <td>{formatUploadDate(receipt.created_at)}</td>
@@ -1123,11 +1192,15 @@ export default function MamaDashboard({ profile }) {
                   <strong>Tanggal Nota</strong>
                   <input
                     name="receipt_date"
-                    type="date"
+                    type="text"
                     value={form.receipt_date}
                     onChange={handleFormChange}
+                    placeholder="DD/MM/YYYY"
                     style={inputStyle}
                   />
+                  <small style={{ color: "#64748b" }}>
+                    Contoh: 24/12/2026
+                  </small>
                 </label>
 
                 <label>
